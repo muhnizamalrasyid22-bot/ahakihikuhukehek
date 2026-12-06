@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Motion Trace AI</title>
+
+<style>
+:root {
+  --bg: #080b12;
+  --panel: #121826;
+  --text: white;
+  --accent: #9caed1;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: Arial, sans-serif;
+  padding: 20px;
+}
+
+header {
+  max-width: 1100px;
+  margin: auto;
+  padding-bottom: 20px;
+  font-weight: bold;
+  letter-spacing: 3px;
+}
+
+header span { color: #8da8ff; }
+
+main {
+  max-width: 1100px;
+  margin: auto;
+  display: grid;
+  grid-template-columns: 1.5fr .8fr;
+  gap: 18px;
+}
+
+.stage {
+  position: relative;
+  background: #000;
+  border-radius: 20px;
+  overflow: hidden;
+  aspect-ratio: 4/3;
+}
+
+video, canvas {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  inset: 0;
+  object-fit: cover;
+  transform: scaleX(-1);
+}
+
+canvas { z-index: 2; }
+
+.placeholder {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  text-align: center;
+  color: white;
+  z-index: 3;
+  padding: 20px;
+}
+
+.stage.active .placeholder { display: none; }
+
+.panel {
+  background: var(--panel);
+  border-radius: 20px;
+  padding: 18px;
+}
+
+h2 { font-size: 14px; color: #9aa6ba; }
+
+.modes {
+  display: grid;
+  gap: 10px;
+}
+
+.mode {
+  padding: 15px;
+  border-radius: 12px;
+  border: 1px solid #39445a;
+  background: transparent;
+  color: white;
+  cursor: pointer;
+  text-align: left;
+}
+
+.mode.selected {
+  border: 2px solid #8da8ff;
+}
+
+.mode small {
+  display: block;
+  color: #9aa6ba;
+  margin-top: 5px;
+}
+
+.darkmode { --bg:#080b12; --accent:#f0f4ff; }
+.beam { --bg:#061321; --accent:#42dcff; }
+.normal { --bg:#eef2f7; --text:#172033; --panel:#fff; --accent:#55f2a5; }
+
+body.beam canvas {
+  filter: drop-shadow(0 0 6px cyan)
+          drop-shadow(0 0 12px cyan);
+}
+
+.actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 20px;
+}
+
+button.action {
+  flex: 1;
+  padding: 13px;
+  border: 0;
+  border-radius: 10px;
+  cursor: pointer;
+  font-weight: bold;
+  background: var(--accent);
+  color: #07101b;
+}
+
+#status {
+  margin-top: 15px;
+  font-size: 12px;
+  color: #9aa6ba;
+  line-height: 1.6;
+}
+
+@media(max-width:750px) {
+  main { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+
+<body class="darkmode">
+
+<header>MOTION<span>TRACE</span></header>
+
+<main>
+
+<section class="stage" id="stage">
+  <video id="video" autoplay muted playsinline></video>
+  <canvas id="canvas"></canvas>
+
+  <div class="placeholder">
+    <h1>🕺</h1>
+    <b>AI BODY TRACKING</b>
+    <p>Tekan mulai kamera untuk mendeteksi gerakan tubuh.</p>
+  </div>
+</section>
+
+<aside class="panel">
+  <h1>Tracking Studio</h1>
+  <h2>PILIH MODE</h2>
+
+  <div class="modes">
+    <button class="mode selected" data-mode="darkmode">
+      🌙 Mode Gelap
+      <small>White tracking lines</small>
+    </button>
+
+    <button class="mode" data-mode="beam">
+      ⚡ Mode Sinar
+      <small>Neon cyan glow</small>
+    </button>
+
+    <button class="mode" data-mode="normal">
+      ☀️ Mode Normal
+      <small>Colorful tracking</small>
+    </button>
+  </div>
+
+  <div class="actions">
+    <button class="action" id="start">▶ MULAI</button>
+    <button class="action" id="stop">■ STOP</button>
+  </div>
+
+  <p id="status">Kamera belum aktif.</p>
+  <p id="points">Landmark: 0 / 33</p>
+</aside>
+
+</main>
+
+<script type="module">
+import {
+  FilesetResolver,
+  PoseLandmarker
+} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
+
+const video = document.querySelector("#video");
+const canvas = document.querySelector("#canvas");
+const ctx = canvas.getContext("2d");
+
+const stage = document.querySelector("#stage");
+const status = document.querySelector("#status");
+const points = document.querySelector("#points");
+
+let camera = null;
+let detector = null;
+let running = false;
+let lastTime = -1;
+
+const connections = [
+[11,12],[11,13],[13,15],[12,14],[14,16],
+[11,23],[12,24],[23,24],
+[23,25],[25,27],[24,26],[26,28],
+[27,29],[29,31],[28,30],[30,32],
+[0,1],[1,2],[2,3],[3,7],
+[0,4],[4,5],[5,6],[6,8],
+[15,17],[15,19],[15,21],
+[16,18],[16,20],[16,22],
+[27,31],[28,32]
+];
+
+function resize() {
+  const rect = canvas.getBoundingClientRect();
+  const dpr = Math.min(devicePixelRatio || 1, 2);
+  canvas.width = rect.width * dpr;
+  canvas.height = rect.height * dpr;
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+}
+
+new ResizeObserver(resize).observe(canvas);
+resize();
+
+document.querySelectorAll(".mode").forEach(button => {
+  button.onclick = () => {
+    document.querySelectorAll(".mode")
+      .forEach(b => b.classList.remove("selected"));
+
+    button.classList.add("selected");
+
+    document.body.classList.remove(
+      "darkmode","beam","normal"
+    );
+
+    document.body.classList.add(button.dataset.mode);
+  };
+});
+
+function draw(landmarks) {
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+
+  ctx.clearRect(0,0,w,h);
+
+  if (!landmarks) {
+    points.textContent = "Landmark: 0 / 33";
+    return;
+  }
+
+  const mode = document.body.classList.contains("beam")
+    ? "beam"
+    : document.body.classList.contains("normal")
+    ? "normal" : "dark";
+
+  points.textContent =
+    "Landmark: " + landmarks.filter(
+      p => (p.visibility ?? 1) > .35
+    ).length + " / 33";
+
+  ctx.lineWidth = mode === "beam" ? 3.5 : 2.5;
+  ctx.lineCap = "round";
+
+  ctx.strokeStyle =
+    mode === "beam" ? "#42dcff" :
+    mode === "normal" ? "#55f2a5" : "#ffffff";
+
+  for (const [a,b] of connections) {
+    const p = landmarks[a];
+    const q = landmarks[b];
+
+    if (!p || !q ||
+        (p.visibility ?? 1) < .35 ||
+        (q.visibility ?? 1) < .35) continue;
+
+    ctx.beginPath();
+    ctx.moveTo(p.x*w,p.y*h);
+    ctx.lineTo(q.x*w,q.y*h);
+    ctx.stroke();
+  }
+
+  landmarks.forEach((p,i) => {
+    if ((p.visibility ?? 1) < .35) return;
+
+    ctx.beginPath();
+    ctx.arc(p.x*w,p.y*h,4,0,Math.PI*2);
+
+    ctx.fillStyle =
+      mode === "beam" ? "#d8fbff" :
+      mode === "normal"
+      ? (i % 2 ? "#ffca63" : "#55f2a5")
+      : "#ffffff";
+
+    ctx.fill();
+  });
+}
+
+async function loop() {
+  if (!running) return;
+
+  if (video.readyState >= 2 &&
+      video.currentTime !== lastTime) {
+
+    lastTime = video.currentTime;
+
+    const result = detector.detectForVideo(
+      video, performance.now()
+    );
+
+    draw(result.landmarks?.[0] || null);
+  }
+
+  requestAnimationFrame(loop);
+}
+
+async function startCamera() {
+  try {
+    status.textContent = "Menyiapkan AI...";
+
+    camera = await navigator.mediaDevices.getUserMedia({
+      video: {
+        facingMode: "user",
+        width: 1280,
+        height: 720
+      },
+      audio: false
+    });
+
+    video.srcObject = camera;
+    await video.play();
+
+    if (!detector) {
+      const vision = await FilesetResolver.forVisionTasks(
+        "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
+      );
+
+      detector = await PoseLandmarker.createFromOptions(
+        vision,
+        {
+          baseOptions: {
+            modelAssetPath:
+              "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
+            delegate: "GPU"
+          },
+          runningMode: "VIDEO",
+          numPoses: 1,
+          minPoseDetectionConfidence: .5,
+          minTrackingConfidence: .5
+        }
+      );
+    }
+
+    running = true;
+    stage.classList.add("active");
+    status.textContent = "Kamera aktif! Tracking berjalan.";
+    loop();
+
+  } catch (error) {
+    status.textContent = "Error: " + error.message;
+    stopCamera();
+  }
+}
+
+function stopCamera() {
+  running = false;
+
+  if (camera) {
+    camera.getTracks().forEach(track => track.stop());
+    camera = null;
+  }
+
+  video.srcObject = null;
+  stage.classList.remove("active");
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  status.textContent = "Kamera dihentikan.";
+  points.textContent = "Landmark: 0 / 33";
+}
+
+document.querySelector("#start").onclick = startCamera;
+document.querySelector("#stop").onclick = stopCamera;
+
+window.addEventListener("pagehide",stopCamera);
+</script>
+
+</body>
+  </html>
+  
